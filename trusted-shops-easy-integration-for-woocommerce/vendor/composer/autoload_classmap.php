@@ -13,6 +13,7 @@ return array(
     'Automattic\\Jetpack\\Autoloader\\ManifestGenerator' => $vendorDir . '/automattic/jetpack-autoloader/src/ManifestGenerator.php',
     'Composer\\InstalledVersions' => $vendorDir . '/composer/InstalledVersions.php',
     'Vendidero\\TrustedShopsEasyIntegration\\API\\Events' => $baseDir . '/src/API/Events.php',
+    'Vendidero\\TrustedShopsEasyIntegration\\API\\JsonLd' => $baseDir . '/src/API/JsonLd.php',
     'Vendidero\\TrustedShopsEasyIntegration\\API\\Rest' => $baseDir . '/src/API/Rest.php',
     'Vendidero\\TrustedShopsEasyIntegration\\API\\RestResponse' => $baseDir . '/src/API/RestResponse.php',
     'Vendidero\\TrustedShopsEasyIntegration\\Admin\\Helper' => $baseDir . '/src/Admin/Helper.php',
@@ -27,4 +28,5 @@ return array(
     'Vendidero\\TrustedShopsEasyIntegration\\Package' => $baseDir . '/src/Package.php',
     'Vendidero\\TrustedShopsEasyIntegration\\SecretsHelper' => $baseDir . '/src/SecretsHelper.php',
     'Vendidero\\TrustedShopsEasyIntegration\\Shortcodes' => $baseDir . '/src/Shortcodes.php',
+    'Vendidero\\TrustedShopsEasyIntegration\\TrstdLogin' => $baseDir . '/src/TrstdLogin.php',
 );

@@ -4,6 +4,7 @@ namespace Vendidero\TrustedShopsEasyIntegration;
 
 use Vendidero\TrustedShopsEasyIntegration\Admin\Helper;
 use Vendidero\TrustedShopsEasyIntegration\API\Events;
+use Vendidero\TrustedShopsEasyIntegration\API\JsonLd;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -17,9 +18,11 @@ class Package {
 	 *
 	 * @var string
 	 */
-	const VERSION = '2.0.8';
+	const VERSION = '2.1.0';
 
 	protected static $events_api = null;
+
+	protected static $json_ld_api = null;
 
 	protected static $sales_channels_map = null;
 
@@ -56,6 +59,23 @@ class Package {
 		do_action( 'ts_easy_integration_init' );
 	}
 
+	public static function setup_recurring_actions() {
+		if ( ! function_exists( 'WC' ) ) {
+			return;
+		}
+
+		if ( $queue = WC()->queue() ) {
+			if ( null === $queue->get_next( 'ts_easy_integration_fetch_json_ld', array(), 'ts_easy_integration' ) ) {
+				$date          = new \WC_DateTime();
+				$random_offset = wp_rand( 2, 3600 );
+				$date->modify( "+{$random_offset} seconds" );
+
+				$queue->cancel_all( 'ts_easy_integration_fetch_json_ld', array(), 'ts_easy_integration' );
+				$queue->schedule_recurring( $date->getTimestamp(), HOUR_IN_SECONDS * 4, 'ts_easy_integration_fetch_json_ld', array(), 'ts_easy_integration' );
+			}
+		}
+	}
+
 	public static function delete_export( $filename ) {
 		$upload_dir  = wp_upload_dir();
 		$path        = trailingslashit( $upload_dir['basedir'] ) . 'woocommerce_uploads/' . $filename;
@@ -86,6 +106,17 @@ class Package {
 		}
 
 		return self::$events_api;
+	}
+
+	/**
+	 * @return JsonLd
+	 */
+	public static function get_json_ld_api() {
+		if ( is_null( self::$json_ld_api ) ) {
+			self::$json_ld_api = new JsonLd();
+		}
+
+		return self::$json_ld_api;
 	}
 
 	public static function action_links( $links ) {
@@ -167,9 +198,24 @@ class Package {
 	}
 
 	protected static function init_hooks() {
-		add_action( 'init', array( '\Vendidero\TrustedShopsEasyIntegration\Shortcodes', 'init' ) );
-		add_action( 'init', array( __CLASS__, 'check_version' ), 10 );
+		/**
+		 * Load the textdomain before registering the #trstd login block to make sure block.json strings are translated.
+		 */
 		add_action( 'init', array( __CLASS__, 'load_plugin_textdomain' ) );
+		add_action( 'init', array( '\Vendidero\TrustedShopsEasyIntegration\Shortcodes', 'init' ) );
+		add_action( 'init', array( '\Vendidero\TrustedShopsEasyIntegration\TrstdLogin', 'init' ) );
+		add_action( 'init', array( __CLASS__, 'check_version' ), 10 );
+		add_action( 'init', array( __CLASS__, 'setup_recurring_actions' ), 10 );
+		add_action( 'ts_easy_integration_fetch_json_ld', array( __CLASS__, 'fetch_json_ld' ) );
+	}
+
+	public static function fetch_json_ld() {
+		foreach ( self::get_sales_channels() as $channel ) {
+			if ( $markup = self::channel_supports_json_ld( $channel['id'] ) ) {
+				self::log( sprintf( 'Attempting to update JSON LD schema for %1$s', wc_clean( $markup->tsId ) ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase
+				self::get_json_ld_api()->update_schema( $channel['id'] );
+			}
+		}
 	}
 
 	public static function load_plugin_textdomain() {
@@ -194,6 +240,11 @@ class Package {
 	public static function install() {
 		self::init();
 		Install::install();
+	}
+
+	public static function deactivate() {
+		self::init();
+		Install::deactivate();
 	}
 
 	public static function uninstall() {
@@ -512,6 +563,247 @@ class Package {
 		return $trustbadges;
 	}
 
+	public static function get_structured_markup( $sales_channel = '' ) {
+		$sales_channel      = '' === $sales_channel ? self::get_current_sales_channel() : $sales_channel;
+		$setting_key        = self::get_setting_key( $sales_channel );
+		$structured_markups = self::get_structured_markups();
+		$structured_markup  = ( self::is_configured( $sales_channel ) && array_key_exists( $setting_key, $structured_markups ) ) ? $structured_markups[ $setting_key ] : null;
+		$structured_markup  = ! is_null( $structured_markup ) && ! $structured_markup->enabled ? null : $structured_markup;
+
+		return $structured_markup;
+	}
+
+	public static function get_structured_markups() {
+		$structured_markup = array_filter( (array) self::get_setting( 'structured_markup', array() ) );
+
+		return $structured_markup;
+	}
+
+	public static function get_json_lds() {
+		$json_ld = array_filter( (array) self::get_setting( 'json_ld', array() ) );
+
+		return $json_ld;
+	}
+
+	public static function update_json_ld( $json_ld, $sales_channel = '' ) {
+		$sales_channel = '' === $sales_channel ? self::get_current_sales_channel() : $sales_channel;
+		$setting_key   = self::get_setting_key( $sales_channel );
+		$json_lds      = self::get_json_lds();
+
+		$json_lds[ $setting_key ] = $json_ld;
+
+		self::update_setting( 'json_ld', $json_lds );
+	}
+
+	public static function channel_supports_json_ld( $sales_channel = '' ) {
+		$sales_channel = '' === $sales_channel ? self::get_current_sales_channel() : $sales_channel;
+
+		if ( self::has_valid_trustbadge( $sales_channel ) && ( $markup = self::get_structured_markup( $sales_channel ) ) ) {
+			return $markup;
+		}
+
+		return false;
+	}
+
+	public static function get_json_ld( $sales_channel = '' ) {
+		$sales_channel = '' === $sales_channel ? self::get_current_sales_channel() : $sales_channel;
+		$setting_key   = self::get_setting_key( $sales_channel );
+		$json_lds      = self::get_json_lds();
+		$json_ld       = ( self::is_configured( $sales_channel ) && array_key_exists( $setting_key, $json_lds ) ) ? $json_lds[ $setting_key ] : false;
+
+		if ( false !== $json_ld ) {
+			$json_ld = wp_parse_args(
+				$json_ld,
+				array(
+					'json'       => '',
+					'etag'       => '',
+					'fetched_at' => 0,
+				)
+			);
+
+			$cutoff = strtotime( 'now' ) - ( HOUR_IN_SECONDS * 24 );
+
+			if ( $json_ld['fetched_at'] < $cutoff ) {
+				$json_ld = false;
+			}
+		}
+
+		return $json_ld;
+	}
+
+	/**
+	 * Returns the #trstd login configurations, per channel key, as provided by the connector.
+	 * Configurations are persisted as JSON strings and decoded on read.
+	 *
+	 * @return \stdClass[]
+	 */
+	public static function get_trstd_logins() {
+		$stored = array_filter( (array) self::get_setting( 'trstd_login', array() ) );
+		$result = array();
+
+		foreach ( $stored as $setting_key => $config ) {
+			$config = is_string( $config ) ? json_decode( $config ) : json_decode( wp_json_encode( $config ) );
+
+			if ( is_object( $config ) ) {
+				$result[ $setting_key ] = $config;
+			}
+		}
+
+		return $result;
+	}
+
+	/**
+	 * Returns the #trstd login configuration for a certain sales channel.
+	 *
+	 * @param string $sales_channel
+	 *
+	 * @return \stdClass|false
+	 */
+	public static function get_trstd_login( $sales_channel = '' ) {
+		$sales_channel = '' === $sales_channel ? self::get_current_sales_channel() : $sales_channel;
+		$setting_key   = self::get_setting_key( $sales_channel );
+		$configs       = self::get_trstd_logins();
+
+		return ( self::is_configured( $sales_channel ) && array_key_exists( $setting_key, $configs ) ) ? $configs[ $setting_key ] : false;
+	}
+
+	/**
+	 * Whether #trstd login is explicitly enabled for a certain sales channel.
+	 *
+	 * @param string $sales_channel
+	 *
+	 * @return bool
+	 */
+	public static function is_trstd_login_enabled( $sales_channel = '' ) {
+		$config = self::get_trstd_login( $sales_channel );
+
+		return $config && isset( $config->configuration->integration->trstdLoginEnabled ) && true === $config->configuration->integration->trstdLoginEnabled; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase
+	}
+
+	/**
+	 * Returns the custom element tag name to be placed in the header, e.g. trstd-login.
+	 *
+	 * @param string $sales_channel
+	 *
+	 * @return string
+	 */
+	public static function get_trstd_login_element_tag( $sales_channel = '' ) {
+		$tag    = 'trstd-login';
+		$config = self::get_trstd_login( $sales_channel );
+
+		if ( $config && isset( $config->configuration->integration->tag ) && self::is_valid_custom_element_name( $config->configuration->integration->tag ) ) {
+			$tag = strtolower( $config->configuration->integration->tag );
+		}
+
+		return $tag;
+	}
+
+	/**
+	 * Builds the #trstd login integration script tag from the stored configuration.script node.
+	 * Every attribute present is replayed (e.g. type, src, data-integration-id) as long as it is safe to embed.
+	 *
+	 * @param string $sales_channel
+	 *
+	 * @return string Script HTML or an empty string in case the script could not be built.
+	 */
+	public static function get_trstd_login_script_html( $sales_channel = '' ) {
+		$config = self::get_trstd_login( $sales_channel );
+
+		if ( ! $config || ! isset( $config->configuration->script ) ) {
+			return '';
+		}
+
+		$attributes = self::get_trstd_login_script_attributes( $config->configuration->script );
+
+		if ( is_wp_error( $attributes ) ) {
+			self::log( 'Skipped #trstd login script output: ' . $attributes->get_error_message() );
+			return '';
+		}
+
+		$html = '<script';
+
+		foreach ( $attributes as $name => $value ) {
+			$html .= true === $value ? ' ' . esc_attr( $name ) : ' ' . esc_attr( $name ) . '="' . esc_attr( $value ) . '"';
+		}
+
+		$html .= '></script>';
+
+		return $html;
+	}
+
+	/**
+	 * Parses and validates the attributes of a #trstd login script node.
+	 *
+	 * @param mixed $script The script node (object or array).
+	 *
+	 * @return array|\WP_Error attribute name => value (true for boolean attributes)
+	 */
+	public static function get_trstd_login_script_attributes( $script ) {
+		$script = json_decode( wp_json_encode( $script ), true );
+
+		if ( ! is_array( $script ) ) {
+			return new \WP_Error( 'trstd_login_invalid_script', 'Invalid script node.' );
+		}
+
+		$tag = isset( $script['tag'] ) && is_string( $script['tag'] ) && '' !== $script['tag'] ? strtolower( trim( $script['tag'] ) ) : 'script';
+
+		if ( 'script' !== $tag ) {
+			return new \WP_Error( 'trstd_login_invalid_tag', 'Invalid script tag.' );
+		}
+
+		$attributes = array();
+
+		foreach ( ( isset( $script['attributes'] ) && is_array( $script['attributes'] ) ? $script['attributes'] : array() ) as $key => $attribute ) {
+			if ( is_array( $attribute ) ) {
+				$name  = isset( $attribute['attributeName'] ) && is_string( $attribute['attributeName'] ) && '' !== $attribute['attributeName'] ? $attribute['attributeName'] : $key;
+				$value = array_key_exists( 'value', $attribute ) ? $attribute['value'] : true;
+			} else {
+				// Tolerate plain string entries, e.g. "type": "module".
+				$name  = $key;
+				$value = $attribute;
+			}
+
+			if ( ! is_string( $name ) || ! preg_match( '/^[A-Za-z][A-Za-z0-9_.:-]*$/', $name ) ) {
+				return new \WP_Error( 'trstd_login_invalid_attribute', 'Invalid attribute name: ' . esc_html( (string) $name ) );
+			}
+
+			$name = strtolower( $name );
+
+			// Never replay inline event handlers.
+			if ( 'on' === substr( $name, 0, 2 ) ) {
+				return new \WP_Error( 'trstd_login_invalid_attribute', 'Invalid attribute name: ' . esc_html( $name ) );
+			}
+
+			if ( is_bool( $value ) ) {
+				if ( ! $value ) {
+					continue;
+				}
+			} elseif ( is_scalar( $value ) ) {
+				$value = (string) $value;
+
+				if ( 'src' === $name || filter_var( $value, FILTER_VALIDATE_URL ) || '//' === substr( $value, 0, 2 ) ) {
+					if ( ! self::is_allowed_trusted_shops_url( $value ) ) {
+						return new \WP_Error( 'trstd_login_invalid_host', 'Invalid attribute host detected.' );
+					}
+				}
+			} else {
+				continue;
+			}
+
+			$attributes[ $name ] = $value;
+		}
+
+		if ( empty( $attributes['src'] ) || true === $attributes['src'] ) {
+			return new \WP_Error( 'trstd_login_missing_src', 'Missing script src.' );
+		}
+
+		return $attributes;
+	}
+
+	public static function is_valid_custom_element_name( $name ) {
+		return is_string( $name ) && (bool) preg_match( '/^[a-z][a-z0-9]*(-[a-z0-9]+)+$/', strtolower( $name ) );
+	}
+
 	public static function get_available_order_statuses( $sales_channel = '' ) {
 		$sales_channel  = '' === $sales_channel ? self::get_current_sales_channel() : $sales_channel;
 		$order_statuses = array();
@@ -642,11 +934,19 @@ class Package {
 
 		if ( '_' !== substr( $attribute, 0, 1 ) && is_callable( array( $product, $getter ) ) ) {
 			$data = $product->{$getter}();
+		} elseif ( '_ts_mpn' === $attribute && self::is_integration() && function_exists( 'wc_gzd_get_product' ) ) {
+			/**
+			 * Let Germanized determine the MPN, e.g. to prefer the Woo core MPN (11.4+) over the Germanized MPN.
+			 */
+			$gzd_product = wc_gzd_get_product( $product );
+			$data        = $gzd_product ? $gzd_product->get_mpn() : '';
 		} else {
 			$data = $product->get_meta( $attribute, true );
 
 			if ( '_ts_gtin' === $attribute && empty( $data ) && is_callable( array( $product, 'get_global_unique_id' ) ) ) {
 				$data = $product->get_global_unique_id();
+			} elseif ( '_ts_mpn' === $attribute && empty( $data ) && is_callable( array( $product, 'get_mpn' ) ) ) {
+				$data = $product->get_mpn();
 			}
 		}
 
@@ -905,6 +1205,9 @@ class Package {
 			'trustbadges'         => self::get_trustbadges(),
 			'widgets'             => self::get_widgets( false ),
 			'used_order_statuses' => self::get_used_order_statuses(),
+			'json_ld'             => self::get_json_ld(),
+			'structured_markup'   => self::get_structured_markups(),
+			'trstd_login'         => self::get_trstd_logins(),
 		);
 
 		return $settings;

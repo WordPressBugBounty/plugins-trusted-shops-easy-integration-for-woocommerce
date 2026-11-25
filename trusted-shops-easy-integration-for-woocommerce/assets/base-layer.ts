@@ -5,18 +5,29 @@ import type { Trustbadge } from "./interfaces/trustbadge";
 import type { Channel } from './interfaces/channel'
 import type { Widgets } from './interfaces/widgets'
 import type { OrderStatus } from './interfaces/order-status'
+import type { StructuredMarkup } from "./interfaces/structured-markup";
+import type { TrstdLogin } from "./interfaces/trstd-login";
 
+/**
+ * @see https://github.com/trustedshops-public/connect-app-eventslib
+ */
 class BaseLayer {
     private static _instance: BaseLayer;
 
     private settings: Settings|null;
-    
+
+    private settingsRequest: Promise<Settings>|null;
+
+    private updateQueue: Promise<unknown>;
+
     private eventsLib: EventsLib;
 
     private params: Params;
 
     private constructor() {
         this.settings = null;
+        this.settingsRequest = null;
+        this.updateQueue = Promise.resolve();
         this.eventsLib = ( window as any ).eventsLib as EventsLib;
         this.params = ( window as any ).ts_easy_integration_params as Params;
         
@@ -55,6 +66,8 @@ class BaseLayer {
                 allowsEditIntegrationCode: true,
                 allowsSupportWidgets: true,
                 useVersionNumberOfConnector: '2.0',
+                allowsSupportStructuredMarkup: true,
+                allowsSupportTrstdLogin: !! this.params.supports_trstd_login,
             },
         });
     }
@@ -70,7 +83,7 @@ class BaseLayer {
 
     private async saveCredentialsCallback(event: { payload: { clientId: string; clientSecret: string; }; }) {
         try {
-            const settings = await this.getSettings().then( settings => {
+            await this.enqueueUpdate( () => this.getSettings().then( settings => {
                 if ( settings.client_id && settings.client_id.length > 0 ) {
                     if ( ! confirm( this.params.i18n_change_credentials ) ) {
                         throw new Error("unconfirmed");
@@ -80,10 +93,8 @@ class BaseLayer {
                 settings.client_id = event.payload.clientId;
                 settings.client_secret = event.payload.clientSecret;
 
-                return settings;
-            }).then( settings => {
                 return this.updateSettings( settings, true );
-            }).then( () => {
+            }) ).then( () => {
                 this.sendingNotification( this.eventsLib.EVENTS.SAVE_CREDENTIALS, 'success' );
             });
         } catch(e) {
@@ -116,7 +127,7 @@ class BaseLayer {
 
     private async saveMappedChannelsCallback(event: { payload: Channel[]; }) {
         try {
-            const settings = await this.getSettings().then( settings => {
+            await this.enqueueUpdate( () => this.getSettings().then( settings => {
                 const currentChannels = settings.channels.map( (obj) => {
                     return obj.salesChannelRef + '_' + obj.eTrustedChannelRef;
                 });
@@ -131,14 +142,13 @@ class BaseLayer {
                     delete settings.trustbadges[ channelKey ];
                     delete settings.widgets[ channelKey ];
                     delete settings.used_order_statuses[ channelKey ];
+                    delete settings.trstd_login[ channelKey ];
                 });
 
                 settings.channels = event.payload;
 
-                return settings;
-            }).then( settings => {
                 return this.updateSettings( settings );
-            }).then( () => {
+            }) ).then( () => {
                 this.getMappedChannelsCallback().then( () => {
                     this.sendingNotification( this.eventsLib.EVENTS.SET_MAPPED_CHANNELS, 'success' );
                 });
@@ -154,9 +164,11 @@ class BaseLayer {
                 throw new Error( this.params.i18n_disconnect );
             }
 
-            await this.disconnect().then( result => {
-                this.eventsLib.dispatchAction({ action: this.eventsLib.EVENTS.SET_DISCONNECTED, payload: null });
+            await this.enqueueUpdate( async () => {
+                await this.disconnect();
                 this.settings = null;
+            } ).then( () => {
+                this.eventsLib.dispatchAction({ action: this.eventsLib.EVENTS.SET_DISCONNECTED, payload: null });
             });
         } catch(e) {
             this.sendingNotification( this.eventsLib.EVENTS.SET_DISCONNECTED, 'error' );
@@ -176,15 +188,90 @@ class BaseLayer {
         });
     }
 
+    private async getStructuredMarkupConfigurationCallback( event: { payload: { salesChannelRef: string; eTrustedChannelRef: string; }; } ) {
+        await this.getStructuredMarkupEnabled( this.getUniqueId( event.payload.salesChannelRef, event.payload.eTrustedChannelRef ) ).then( markupEnabled => {
+            this.eventsLib.dispatchAction({
+                action: this.eventsLib.EVENTS.SET_STRUCTURED_MARKUP_CONFIGURATION_PROVIDED,
+                payload: null === markupEnabled ? null : { 'structuredMarkupEnabled': markupEnabled.enabled },
+            })
+        });
+    }
+
+    private async getStructuredMarkupEnabled( id: string ): Promise<StructuredMarkup|null> {
+        try {
+            return await this.getSettings().then( settings => {
+                return settings.structured_markup.hasOwnProperty( id ) ? settings.structured_markup[ id ] : null;
+            });
+        } catch(e) {
+            return null;
+        }
+    }
+
+    private async saveStructuredMarkupConfigurationCallback(event: { payload: StructuredMarkup }) {
+        try {
+            await this.enqueueUpdate( () => this.getSettings().then( settings => {
+                settings.structured_markup[ this.getUniqueId( event.payload.salesChannelRef, event.payload.eTrustedChannelRef ) ] = event.payload;
+
+                return this.updateSettings( settings );
+            }) ).then( () => {
+                this.getStructuredMarkupConfigurationCallback( { payload: event.payload } ).then( () => {
+                    this.sendingNotification( this.eventsLib.EVENTS.SAVE_STRUCTURED_MARKUP_CONFIGURATION, 'success' );
+                });
+            });
+        } catch(e) {
+            this.sendingNotification( this.eventsLib.EVENTS.SAVE_STRUCTURED_MARKUP_CONFIGURATION, 'error' );
+        }
+    }
+
+    private getTrstdLoginLocationsCallback() {
+        this.eventsLib.dispatchAction({
+            action: this.eventsLib.EVENTS.SET_LOCATION_FOR_TRSTDLOGIN,
+            payload: this.params.trstd_login_locations,
+        });
+    }
+
+    private async getTrstdLoginConfigurationCallback( event: { payload: { salesChannelRef: string; eTrustedChannelRef: string; }; } ) {
+        await this.getTrstdLogin( this.getUniqueId( event.payload.salesChannelRef, event.payload.eTrustedChannelRef ) ).then( trstdLogin => {
+            this.eventsLib.dispatchAction({
+                action: this.eventsLib.EVENTS.SET_TRSTDLOGIN_CONFIGURATION_PROVIDED,
+                payload: trstdLogin,
+            })
+        });
+    }
+
+    private async getTrstdLogin( id: string ): Promise<TrstdLogin|null> {
+        try {
+            return await this.getSettings().then( settings => {
+                return settings.trstd_login.hasOwnProperty( id ) ? settings.trstd_login[ id ] : null;
+            });
+        } catch(e) {
+            return null;
+        }
+    }
+
+    private async saveTrstdLoginConfigurationCallback( event: { payload: TrstdLogin } ) {
+        try {
+            await this.enqueueUpdate( () => this.getSettings().then( settings => {
+                settings.trstd_login[ this.getUniqueId( event.payload.salesChannelRef, event.payload.eTrustedChannelRef ) ] = event.payload;
+
+                return this.updateSettings( settings );
+            }) ).then( () => {
+                this.getTrstdLoginConfigurationCallback( { payload: event.payload } ).then( () => {
+                    this.sendingNotification( this.eventsLib.EVENTS.SAVE_TRSTDLOGIN_CONFIGURATION, 'success' );
+                });
+            });
+        } catch(e) {
+            this.sendingNotification( this.eventsLib.EVENTS.SAVE_TRSTDLOGIN_CONFIGURATION, 'error' );
+        }
+    }
+
     private async saveTrustbadgeCallback(event: { payload: Trustbadge }) {
         try {
-            const settings = await this.getSettings().then( settings => {
+            await this.enqueueUpdate( () => this.getSettings().then( settings => {
                 settings.trustbadges[ this.getUniqueId( event.payload.salesChannelRef, event.payload.eTrustedChannelRef ) ] = event.payload;
 
-                return settings;
-            }).then( settings => {
                 return this.updateSettings( settings );
-            }).then( () => {
+            }) ).then( () => {
                 this.getTrustbadgeCallback( { payload: event.payload } ).then( () => {
                     this.sendingNotification( this.eventsLib.EVENTS.SAVE_TRUSTBADGE_CONFIGURATION, 'success' );
                 });
@@ -247,13 +334,11 @@ class BaseLayer {
 
     private async saveUsedOrderStatusesCallback(event: { payload: { id: string, eTrustedChannelRef: string, salesChannelRef: string, activeStatus: { product: OrderStatus, service: OrderStatus } } }) {
         try {
-            const settings = await this.getSettings().then( settings => {
+            await this.enqueueUpdate( () => this.getSettings().then( settings => {
                 settings.used_order_statuses[ this.getUniqueId( event.payload.salesChannelRef, event.payload.eTrustedChannelRef ) ] = event.payload.activeStatus;
 
-                return settings;
-            }).then(settings => {
                 return this.updateSettings( settings );
-            }).then( () => {
+            }) ).then( () => {
                 this.getUsedOrderStatusesCallback( { payload: event.payload } ).then( () => {
                     this.sendingNotification( this.eventsLib.EVENTS.SAVE_USED_ORDER_STATUSES, 'success' );
                 });
@@ -265,13 +350,11 @@ class BaseLayer {
 
     private async saveWidgetsCallback(event: { payload: Widgets }) {
         try {
-            const settings = await this.getSettings().then( settings => {
+            await this.enqueueUpdate( () => this.getSettings().then( settings => {
                 settings.widgets[ this.getUniqueId( event.payload.salesChannelRef, event.payload.eTrustedChannelRef ) ] = event.payload;
 
-                return settings;
-            }).then(settings => {
                 return this.updateSettings( settings );
-            }).then( () => {
+            }) ).then( () => {
                 this.getWidgetsCallback( { payload: event.payload } ).then( () => {
                     this.sendingNotification( this.eventsLib.EVENTS.SAVE_WIDGET_CHANGES, 'success' );
                 });
@@ -328,6 +411,11 @@ class BaseLayer {
             [ this.eventsLib.EVENTS.GET_AVAILABLE_ORDER_STATUSES ]: this.getOrderStatusesCallback.bind( this ),
             [ this.eventsLib.EVENTS.GET_USED_ORDER_STATUSES ]: this.getUsedOrderStatusesCallback.bind( this ),
             [ this.eventsLib.EVENTS.SAVE_USED_ORDER_STATUSES ]: this.saveUsedOrderStatusesCallback.bind( this ),
+            [ this.eventsLib.EVENTS.GET_STRUCTURED_MARKUP_CONFIGURATION_PROVIDED ]: this.getStructuredMarkupConfigurationCallback.bind( this ),
+            [ this.eventsLib.EVENTS.SAVE_STRUCTURED_MARKUP_CONFIGURATION ]: this.saveStructuredMarkupConfigurationCallback.bind( this ),
+            [ this.eventsLib.EVENTS.GET_LOCATION_FOR_TRSTDLOGIN ]: this.getTrstdLoginLocationsCallback.bind( this ),
+            [ this.eventsLib.EVENTS.GET_TRSTDLOGIN_CONFIGURATION_PROVIDED ]: this.getTrstdLoginConfigurationCallback.bind( this ),
+            [ this.eventsLib.EVENTS.SAVE_TRSTDLOGIN_CONFIGURATION ]: this.saveTrstdLoginConfigurationCallback.bind( this ),
         });
     }
 
@@ -410,43 +498,68 @@ class BaseLayer {
         return this.params.ajax_url + '?action=' + action + '&security=' + nonce;
     }
 
+    /**
+     * Run settings updates sequentially. Each task reads the settings only after
+     * the previous update finished, which prevents concurrent requests from
+     * overriding each other.
+     */
+    private enqueueUpdate<T>( task: () => Promise<T> ): Promise<T> {
+        const result = this.updateQueue.then( task );
+
+        // Keep the queue going even if a task fails
+        this.updateQueue = result.catch( () => undefined );
+
+        return result;
+    }
+
     private async getSettings(): Promise<Settings> {
-        if ( ! this.settings ) {
-            const response = await fetch( this.getAjaxUrl( 'get_settings' ), {
-                headers: {
-                    'Content-Type': 'application/json;charset=UTF-8'
-                },
-                method: 'POST',
-                body: JSON.stringify({})
-            }).catch( () => {
-                throw new TypeError("Error message");
-            });
-
-            return await response.json().then( data => {
-                this.settings = data.settings as Settings;
-
-                const client_id     = response.headers.get('Client-Id');
-                const client_secret = response.headers.get('Client-Secret');
-
-                this.settings.client_id     = client_id !== null ? atob( client_id ) : '';
-                this.settings.client_secret = client_secret !== null ? atob( client_secret ) : '';
-
-                // Force parsing index signatures as objects to make sure JSON.stringify works as expected
-                this.settings.trustbadges         = { ...this.settings.trustbadges }
-                this.settings.widgets             = { ...this.settings.widgets }
-                this.settings.used_order_statuses = { ...this.settings.used_order_statuses }
-
-                return this.settings;
-            } ).catch( () => {
-                throw new TypeError("Error message");
-            });
+        if ( this.settings ) {
+            return this.settings;
         }
 
-        if ( ! this.settings ) {
+        // Share a pending request between concurrent callers
+        if ( ! this.settingsRequest ) {
+            this.settingsRequest = this.fetchSettings();
+        }
+
+        try {
+            return await this.settingsRequest;
+        } finally {
+            this.settingsRequest = null;
+        }
+    }
+
+    private async fetchSettings(): Promise<Settings> {
+        const response = await fetch( this.getAjaxUrl( 'get_settings' ), {
+            headers: {
+                'Content-Type': 'application/json;charset=UTF-8'
+            },
+            method: 'POST',
+            body: JSON.stringify({})
+        }).catch( () => {
             throw new TypeError("Error message");
-        }
+        });
 
-        return this.settings;
+        return await response.json().then( data => {
+            this.settings = data.settings as Settings;
+
+            const client_id     = response.headers.get('Client-Id');
+            const client_secret = response.headers.get('Client-Secret');
+
+            this.settings.client_id     = client_id !== null ? atob( client_id ) : '';
+            this.settings.client_secret = client_secret !== null ? atob( client_secret ) : '';
+
+            // Force parsing index signatures as objects to make sure JSON.stringify works as expected
+            this.settings.trustbadges         = { ...this.settings.trustbadges }
+            this.settings.widgets             = { ...this.settings.widgets }
+            this.settings.used_order_statuses = { ...this.settings.used_order_statuses }
+            this.settings.structured_markup   = { ...this.settings.structured_markup }
+            this.settings.trstd_login         = { ...this.settings.trstd_login }
+
+            return this.settings;
+        } ).catch( () => {
+            throw new TypeError("Error message");
+        });
     }
 
     private updateSettingsData( result: Settings ) {
@@ -485,6 +598,8 @@ class BaseLayer {
         settingsToUpdate.trustbadges = { ...settings.trustbadges }
         settingsToUpdate.widgets     = { ...settings.widgets }
         settingsToUpdate.used_order_statuses = { ...settings.used_order_statuses }
+        settingsToUpdate.structured_markup = { ...settings.structured_markup }
+        settingsToUpdate.trstd_login = { ...settings.trstd_login }
 
         const headers = {
             'Content-Type': 'application/json;charset=UTF-8',

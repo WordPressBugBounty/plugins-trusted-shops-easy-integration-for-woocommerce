@@ -7,22 +7,22 @@ namespace Composer\Autoload;
 class ComposerStaticInit0c53d29582176882ffac30cd8504be24
 {
     public static $prefixLengthsPsr4 = array (
-        'V' => 
+        'V' =>
         array (
             'Vendidero\\TrustedShopsEasyIntegration\\' => 38,
         ),
-        'A' => 
+        'A' =>
         array (
             'Automattic\\Jetpack\\Autoloader\\' => 30,
         ),
     );
 
     public static $prefixDirsPsr4 = array (
-        'Vendidero\\TrustedShopsEasyIntegration\\' => 
+        'Vendidero\\TrustedShopsEasyIntegration\\' =>
         array (
             0 => __DIR__ . '/../..' . '/src',
         ),
-        'Automattic\\Jetpack\\Autoloader\\' => 
+        'Automattic\\Jetpack\\Autoloader\\' =>
         array (
             0 => __DIR__ . '/..' . '/automattic/jetpack-autoloader/src',
         ),
@@ -36,6 +36,7 @@ class ComposerStaticInit0c53d29582176882ffac30cd8504be24
         'Automattic\\Jetpack\\Autoloader\\ManifestGenerator' => __DIR__ . '/..' . '/automattic/jetpack-autoloader/src/ManifestGenerator.php',
         'Composer\\InstalledVersions' => __DIR__ . '/..' . '/composer/InstalledVersions.php',
         'Vendidero\\TrustedShopsEasyIntegration\\API\\Events' => __DIR__ . '/../..' . '/src/API/Events.php',
+        'Vendidero\\TrustedShopsEasyIntegration\\API\\JsonLd' => __DIR__ . '/../..' . '/src/API/JsonLd.php',
         'Vendidero\\TrustedShopsEasyIntegration\\API\\Rest' => __DIR__ . '/../..' . '/src/API/Rest.php',
         'Vendidero\\TrustedShopsEasyIntegration\\API\\RestResponse' => __DIR__ . '/../..' . '/src/API/RestResponse.php',
         'Vendidero\\TrustedShopsEasyIntegration\\Admin\\Helper' => __DIR__ . '/../..' . '/src/Admin/Helper.php',
@@ -50,6 +51,7 @@ class ComposerStaticInit0c53d29582176882ffac30cd8504be24
         'Vendidero\\TrustedShopsEasyIntegration\\Package' => __DIR__ . '/../..' . '/src/Package.php',
         'Vendidero\\TrustedShopsEasyIntegration\\SecretsHelper' => __DIR__ . '/../..' . '/src/SecretsHelper.php',
         'Vendidero\\TrustedShopsEasyIntegration\\Shortcodes' => __DIR__ . '/../..' . '/src/Shortcodes.php',
+        'Vendidero\\TrustedShopsEasyIntegration\\TrstdLogin' => __DIR__ . '/../..' . '/src/TrstdLogin.php',
     );
 
     public static function getInitializer(ClassLoader $loader)
